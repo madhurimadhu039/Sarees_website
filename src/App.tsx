@@ -145,6 +145,7 @@ function MainApp() {
 
         {currentView === 'account' && (
           <CustomerAccountPage
+            initialTab="orders"
             onNavigate={navigateTo}
             onTrackOrder={handleTrackOrder}
             onOpenAuth={openAuthModal}
@@ -153,6 +154,7 @@ function MainApp() {
 
         {currentView === 'wishlist' && (
           <CustomerAccountPage
+            initialTab="wishlist"
             onNavigate={navigateTo}
             onTrackOrder={handleTrackOrder}
             onOpenAuth={openAuthModal}

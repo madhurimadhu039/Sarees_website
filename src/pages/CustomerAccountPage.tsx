@@ -6,13 +6,21 @@ import { Order } from '../types';
 import { EmailConfirmationModal } from '../components/EmailConfirmationModal';
 import type { AuthModalMode } from '../components/AuthModal';
 
+type AccountTab = 'orders' | 'addresses' | 'wishlist' | 'profile';
+
 interface CustomerAccountPageProps {
   onNavigate: (view: string, param?: string) => void;
   onTrackOrder: (orderId: string) => void;
   onOpenAuth: (mode?: AuthModalMode) => void;
+  initialTab?: AccountTab;
 }
 
-export const CustomerAccountPage: React.FC<CustomerAccountPageProps> = ({ onNavigate, onTrackOrder, onOpenAuth }) => {
+export const CustomerAccountPage: React.FC<CustomerAccountPageProps> = ({
+  onNavigate,
+  onTrackOrder,
+  onOpenAuth,
+  initialTab = 'orders',
+}) => {
   const {
     user,
     orders,
@@ -41,7 +49,11 @@ export const CustomerAccountPage: React.FC<CustomerAccountPageProps> = ({ onNavi
     resetPassword
   } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<'orders' | 'addresses' | 'wishlist' | 'profile'>('orders');
+  const [activeTab, setActiveTab] = useState<AccountTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [selectedOrderForEmail, setSelectedOrderForEmail] = useState<Order | null>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [profileName, setProfileName] = useState(user.name);

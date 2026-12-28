@@ -15,6 +15,12 @@ import {
   addUserAddress,
   deleteUserAddress,
 } from '../services/userProfileService';
+import {
+  subscribeToUserCart,
+  subscribeToUserWishlist,
+  saveUserCart,
+  saveUserWishlist,
+} from '../services/cartWishlistService';
 import { useAuth } from './AuthContext';
 
 interface ToastMessage {
@@ -177,17 +183,30 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Cart
-  const [cart, setCart] = useState<CartItem[]>(() => {
-    const saved = localStorage.getItem('sareaura_cart');
-    return saved ? JSON.parse(saved) : [];
+  // Guest cart & wishlist (localStorage only when signed out; never leaked across accounts).
+  const [guestCart, setGuestCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('sareaura_cart');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   });
 
-  // Wishlist
-  const [wishlist, setWishlist] = useState<string[]>(() => {
-    const saved = localStorage.getItem('sareaura_wishlist');
-    return saved ? JSON.parse(saved) : ['prod-1'];
+  const [guestWishlist, setGuestWishlist] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('sareaura_wishlist');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   });
+
+  // UID-scoped Firestore cart & wishlist (cleared immediately on sign-out / account switch).
+  const [firestoreCart, setFirestoreCart] = useState<CartItem[]>([]);
+  const [firestoreWishlist, setFirestoreWishlist] = useState<string[]>([]);
 
   // Orders
   const [orders, setOrders] = useState<Order[]>(() => {
@@ -227,13 +246,53 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const profileLoading = Boolean(activeUid) && (!profileLoaded || !addressesLoaded);
   const profileError = activeUid ? (profileDocError || addressesDocError) : null;
 
+  // Active cart & wishlist switch strictly between guest local state and signed-in UID Firestore state.
+  const cart = activeUid ? firestoreCart : guestCart;
+  const wishlist = activeUid ? firestoreWishlist : guestWishlist;
+  const latestCartRef = useRef<CartItem[]>(cart);
+  const latestWishlistRef = useRef<string[]>(wishlist);
+  const guestCartRef = useRef<CartItem[]>(guestCart);
+  const guestWishlistRef = useRef<string[]>(guestWishlist);
+  const activeUidRef = useRef<string | null>(activeUid);
+  const cartWriteVersionRef = useRef<number>(0);
+  const wishlistWriteVersionRef = useRef<number>(0);
+
   useEffect(() => {
-    // Always clear previous user's private state immediately when auth changes.
+    guestCartRef.current = guestCart;
+  }, [guestCart]);
+
+  useEffect(() => {
+    guestWishlistRef.current = guestWishlist;
+  }, [guestWishlist]);
+
+  useEffect(() => {
+    activeUidRef.current = activeUid;
+  }, [activeUid]);
+
+  useEffect(() => {
+    latestCartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    latestWishlistRef.current = wishlist;
+  }, [wishlist]);
+
+  useEffect(() => {
+    // Always clear previous user's private state and refs immediately when auth changes.
+    activeUidRef.current = activeUid;
+    cartWriteVersionRef.current += 1;
+    wishlistWriteVersionRef.current += 1;
+    latestCartRef.current = activeUid ? [] : guestCartRef.current;
+    latestWishlistRef.current = activeUid ? [] : guestWishlistRef.current;
+
     setProfileName('');
     setProfilePhone('');
     setAddresses([]);
     setProfileDocError(null);
     setAddressesDocError(null);
+    setFirestoreCart([]);
+    setFirestoreWishlist([]);
+    setAppliedCoupon(null);
 
     if (authLoading || !activeUid) {
       setProfileLoaded(!authLoading);
@@ -276,10 +335,40 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
+    const unsubscribeCart = subscribeToUserCart(
+      activeUid,
+      (items) => {
+        if (!active) return;
+        cartWriteVersionRef.current += 1;
+        latestCartRef.current = items;
+        setFirestoreCart(items);
+      },
+      (err) => {
+        if (!active) return;
+        showToast('Cart Sync Warning', err.message, 'error');
+      }
+    );
+
+    const unsubscribeWishlist = subscribeToUserWishlist(
+      activeUid,
+      (productIds) => {
+        if (!active) return;
+        wishlistWriteVersionRef.current += 1;
+        latestWishlistRef.current = productIds;
+        setFirestoreWishlist(productIds);
+      },
+      (err) => {
+        if (!active) return;
+        showToast('Wishlist Sync Warning', err.message, 'error');
+      }
+    );
+
     return () => {
       active = false;
       unsubscribeProfile();
       unsubscribeAddresses();
+      unsubscribeCart();
+      unsubscribeWishlist();
     };
   }, [activeUid, authLoading]);
 
@@ -305,13 +394,22 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [localProducts]);
 
+  // Persist guest cart/wishlist only (signed-in users sync directly to Firestore, never shared localStorage).
   useEffect(() => {
-    localStorage.setItem('sareaura_cart', JSON.stringify(cart));
-  }, [cart]);
+    try {
+      localStorage.setItem('sareaura_cart', JSON.stringify(guestCart));
+    } catch {
+      // ignore storage errors
+    }
+  }, [guestCart]);
 
   useEffect(() => {
-    localStorage.setItem('sareaura_wishlist', JSON.stringify(wishlist));
-  }, [wishlist]);
+    try {
+      localStorage.setItem('sareaura_wishlist', JSON.stringify(guestWishlist));
+    } catch {
+      // ignore storage errors
+    }
+  }, [guestWishlist]);
 
   useEffect(() => {
     localStorage.setItem('sareaura_orders', JSON.stringify(orders));
@@ -358,6 +456,56 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const cartTax = Math.round((cartSubtotal - cartDiscount) * 0.05);
   const cartTotal = Math.max(0, cartSubtotal - cartDiscount + cartShippingFee + cartTax);
 
+  // Helper to commit cart updates to either UID-scoped Firestore or guest local state.
+  // Rolls back optimistic state only if this write is still the latest for the same UID.
+  const commitCart = (updater: (prev: CartItem[]) => CartItem[]) => {
+    const previous = latestCartRef.current;
+    const next = updater(previous);
+    latestCartRef.current = next;
+
+    if (activeUid) {
+      const targetUid = activeUid;
+      const version = cartWriteVersionRef.current + 1;
+      cartWriteVersionRef.current = version;
+      setFirestoreCart(next);
+      void saveUserCart(targetUid, next).catch((error) => {
+        if (activeUidRef.current === targetUid && cartWriteVersionRef.current === version) {
+          latestCartRef.current = previous;
+          setFirestoreCart(previous);
+        }
+        const message = error instanceof Error ? error.message : 'Could not sync shopping bag.';
+        showToast('Cart Sync Error', message, 'error');
+      });
+    } else {
+      setGuestCart(next);
+    }
+  };
+
+  // Helper to commit wishlist updates to either UID-scoped Firestore or guest local state.
+  // Rolls back optimistic state only if this write is still the latest for the same UID.
+  const commitWishlist = (updater: (prev: string[]) => string[]) => {
+    const previous = latestWishlistRef.current;
+    const next = updater(previous);
+    latestWishlistRef.current = next;
+
+    if (activeUid) {
+      const targetUid = activeUid;
+      const version = wishlistWriteVersionRef.current + 1;
+      wishlistWriteVersionRef.current = version;
+      setFirestoreWishlist(next);
+      void saveUserWishlist(targetUid, next).catch((error) => {
+        if (activeUidRef.current === targetUid && wishlistWriteVersionRef.current === version) {
+          latestWishlistRef.current = previous;
+          setFirestoreWishlist(previous);
+        }
+        const message = error instanceof Error ? error.message : 'Could not sync wishlist.';
+        showToast('Wishlist Sync Error', message, 'error');
+      });
+    } else {
+      setGuestWishlist(next);
+    }
+  };
+
   // Cart Actions
   const addToCart = (
     product: Product,
@@ -365,7 +513,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     selectedColor = product.color,
     blouseStitching: 'unstitched' | 'standard' | 'custom' = 'unstitched'
   ) => {
-    setCart(prev => {
+    commitCart(prev => {
       const existingIndex = prev.findIndex(
         item => item.product.id === product.id &&
                 item.selectedColor === selectedColor &&
@@ -396,7 +544,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const removeFromCart = (cartItemId: string) => {
-    setCart(prev => prev.filter(i => i.id !== cartItemId));
+    commitCart(prev => prev.filter(i => i.id !== cartItemId));
     showToast('Removed from Bag', 'Item removed from your cart.', 'info');
   };
 
@@ -405,23 +553,23 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       removeFromCart(cartItemId);
       return;
     }
-    setCart(prev => prev.map(item => item.id === cartItemId ? { ...item, quantity } : item));
+    commitCart(prev => prev.map(item => item.id === cartItemId ? { ...item, quantity } : item));
   };
 
   const clearCart = () => {
-    setCart([]);
+    commitCart(() => []);
     setAppliedCoupon(null);
   };
 
   // Wishlist Actions
   const toggleWishlist = (productId: string) => {
-    const isSaved = wishlist.includes(productId);
+    const isSaved = latestWishlistRef.current.includes(productId);
     const prod = products.find(p => p.id === productId);
     if (isSaved) {
-      setWishlist(prev => prev.filter(id => id !== productId));
+      commitWishlist(prev => prev.filter(id => id !== productId));
       showToast('Removed from Wishlist', `${prod?.name || 'Item'} removed from saved collection.`, 'info');
     } else {
-      setWishlist(prev => [...prev, productId]);
+      commitWishlist(prev => prev.includes(productId) ? prev : [...prev, productId]);
       showToast('Saved to Wishlist', `${prod?.name || 'Item'} saved to your wishlist.`);
     }
   };
@@ -430,7 +578,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const moveToCartFromWishlist = (product: Product) => {
     addToCart(product, 1);
-    setWishlist(prev => prev.filter(id => id !== product.id));
+    commitWishlist(prev => prev.filter(id => id !== product.id));
   };
 
   // Coupon Actions

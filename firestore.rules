@@ -55,6 +55,37 @@ service cloud.firestore {
         && isOptionalString(data, 'updatedAt', 40);
     }
 
+    function isValidCart(data) {
+      return data.keys().hasOnly(['items', 'updatedAt'])
+        && data.items is list
+        && data.items.size() <= 50
+        && isNonEmptyString(data.updatedAt, 40)
+        && (data.items.size() == 0
+            || (data.items[0] is map
+                && 'id' in data.items[0]
+                && 'product' in data.items[0]
+                && 'quantity' in data.items[0]
+                && data.items[0].quantity is int
+                && data.items[0].quantity > 0
+                && data.items[0].quantity <= 99
+                && 'unitPrice' in data.items[0]
+                && data.items[0].unitPrice is number
+                && data.items[0].unitPrice >= 0
+                && 'blouseStitching' in data.items[0]
+                && data.items[0].blouseStitching in ['unstitched', 'standard', 'custom']));
+    }
+
+    function isValidWishlist(data) {
+      return data.keys().hasOnly(['productIds', 'updatedAt'])
+        && data.productIds is list
+        && data.productIds.size() <= 200
+        && isNonEmptyString(data.updatedAt, 40)
+        && (data.productIds.size() == 0
+            || (data.productIds[0] is string
+                && data.productIds[0].size() > 0
+                && data.productIds[0].size() <= 100));
+    }
+
     function isValidProduct(data) {
       return isNonEmptyString(data.name, 200)
         && isNonEmptyString(data.slug, 200)
@@ -128,6 +159,20 @@ service cloud.firestore {
               || request.resource.data.createdAt == resource.data.createdAt);
         allow delete: if isOwner(uid);
       }
+    }
+
+    // Customer shopping cart — owner ONLY (no cross-user access or collection listing)
+    match /carts/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidCart(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // Customer wishlist — owner ONLY (no cross-user access or collection listing)
+    match /wishlists/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidWishlist(request.resource.data);
+      allow delete: if isOwner(uid);
     }
 
     // Default deny: blocks orders, inquiries, coupons, reviews,
