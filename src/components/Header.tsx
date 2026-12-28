@@ -1,27 +1,45 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, Heart, ShoppingBag, User, Menu, X, ChevronDown, ShieldCheck, ExternalLink } from 'lucide-react';
+import { Search, Heart, ShoppingBag, User, Menu, X, ChevronDown, ShieldCheck, LogOut, LogIn } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { useShop } from '../context/ShopContext';
+import { useAuth } from '../context/AuthContext';
+import type { AuthModalMode } from './AuthModal';
 
 interface HeaderProps {
   currentView: string;
   onNavigate: (view: string, param?: string) => void;
   onSearchOpen: () => void;
+  onOpenAuth: (mode?: AuthModalMode) => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearchOpen }) => {
-  const { cart, wishlist, setIsCartOpen, user, toggleUserRole, categories } = useShop();
+export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearchOpen, onOpenAuth }) => {
+  const { cart, wishlist, setIsCartOpen, categories, showToast } = useShop();
+  const { firebaseUser, isAuthenticated, isAdmin, isEmailVerified, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collectionsDropdownOpen, setCollectionsDropdownOpen] = useState(false);
   const [mobileCollectionsOpen, setMobileCollectionsOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const collectionsRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
-  // Close collections dropdown on click outside
+  const displayName = firebaseUser?.displayName || firebaseUser?.email || 'Account';
+
+  const handleLogout = async () => {
+    const res = await logout();
+    showToast(res.success ? 'Signed Out' : 'Sign Out Error', res.message, res.success ? 'info' : 'error');
+    if (res.success && currentView === 'admin') {
+      onNavigate('home');
+    }
+  };
+
+  // Close dropdowns on click outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (collectionsRef.current && !collectionsRef.current.contains(event.target as Node)) {
         setCollectionsDropdownOpen(false);
+      }
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setUserDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -58,15 +76,24 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearc
               Track Order
             </button>
             <span className="text-[#845377]">|</span>
-            {/* Quick Admin Toggle for tester */}
-            <button
-              onClick={toggleUserRole}
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#581C4E] text-[#F3E5AB] hover:bg-[#6E2462] transition-colors text-[11px] font-medium cursor-pointer"
-              title="Click to toggle between Customer & Admin view"
-            >
-              <ShieldCheck className="w-3 h-3" />
-              <span>Role: {user.role === 'admin' ? 'Admin' : 'Customer'}</span>
-            </button>
+            {isAuthenticated ? (
+              <button
+                onClick={() => onNavigate('account')}
+                className="flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#581C4E] text-[#F3E5AB] hover:bg-[#6E2462] transition-colors text-[11px] font-medium cursor-pointer"
+                title="View your account"
+              >
+                <ShieldCheck className="w-3 h-3" />
+                <span className="max-w-[120px] truncate">{displayName}</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => onOpenAuth('login')}
+                className="flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#581C4E] text-[#F3E5AB] hover:bg-[#6E2462] transition-colors text-[11px] font-medium cursor-pointer"
+              >
+                <LogIn className="w-3 h-3" />
+                <span>Sign In</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -247,7 +274,7 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearc
               )}
             </button>
 
-            {user.role === 'admin' && (
+            {isAdmin && (
               <button
                 onClick={() => onNavigate('admin')}
                 className={`text-xs px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer border ${
@@ -273,60 +300,118 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearc
             </button>
 
             {/* Account Dropdown */}
-            <div className="relative">
+            <div className="relative" ref={userMenuRef}>
               <button
                 onClick={() => setUserDropdownOpen(!userDropdownOpen)}
-                className="p-2 text-[#3B1637] hover:text-[#581C4E] transition-colors rounded-full hover:bg-[#F2ECE1] cursor-pointer"
+                className="p-2 text-[#3B1637] hover:text-[#581C4E] transition-colors rounded-full hover:bg-[#F2ECE1] cursor-pointer relative"
                 aria-label="User Account"
               >
                 <User className="w-5 h-5 stroke-[1.75]" />
+                {isAuthenticated && (
+                  <span
+                    className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                      isEmailVerified ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                )}
               </button>
 
               {userDropdownOpen && (
                 <div
-                  className="absolute right-0 top-full mt-2 w-56 bg-[#FAF7F2] border border-[#E8DEC8] rounded-xl shadow-xl py-2 z-50 text-left animate-in fade-in"
+                  className="absolute right-0 top-full mt-2 w-60 bg-[#FAF7F2] border border-[#E8DEC8] rounded-xl shadow-xl py-2 z-50 text-left animate-in fade-in"
                   onClick={() => setUserDropdownOpen(false)}
                 >
-                  <div className="px-4 py-2 border-b border-[#EFE5D5]">
-                    <p className="text-xs text-[#845377]">Signed in as</p>
-                    <p className="text-sm font-semibold text-[#3B1637] truncate">{user.name}</p>
-                    <span className="text-[10px] inline-block px-1.5 py-0.5 mt-0.5 rounded bg-[#F2ECE1] text-[#581C4E] font-medium capitalize">
-                      {user.role} mode
-                    </span>
-                  </div>
+                  {isAuthenticated ? (
+                    <>
+                      <div className="px-4 py-2 border-b border-[#EFE5D5]">
+                        <p className="text-[11px] text-[#845377]">Signed in as</p>
+                        <p className="text-sm font-semibold text-[#3B1637] truncate">{displayName}</p>
+                        <p className="text-[11px] text-[#7B6976] truncate">{firebaseUser?.email}</p>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <span
+                            className={`text-[10px] inline-block px-1.5 py-0.5 rounded font-medium ${
+                              isEmailVerified
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {isEmailVerified ? 'Verified' : 'Unverified'}
+                          </span>
+                          {isAdmin && (
+                            <span className="text-[10px] inline-block px-1.5 py-0.5 rounded bg-[#F2ECE1] text-[#581C4E] font-medium">
+                              Admin
+                            </span>
+                          )}
+                        </div>
+                      </div>
 
-                  <button
-                    onClick={() => onNavigate('account')}
-                    className="w-full text-left px-4 py-2 text-xs text-[#3B1637] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
-                  >
-                    My Orders & Addresses
-                  </button>
+                      <button
+                        onClick={() => onNavigate('account')}
+                        className="w-full text-left px-4 py-2 text-xs text-[#3B1637] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
+                      >
+                        My Orders & Addresses
+                      </button>
 
-                  <button
-                    onClick={() => onNavigate('track-order')}
-                    className="w-full text-left px-4 py-2 text-xs text-[#3B1637] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
-                  >
-                    Track Shipment
-                  </button>
+                      <button
+                        onClick={() => onNavigate('track-order')}
+                        className="w-full text-left px-4 py-2 text-xs text-[#3B1637] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
+                      >
+                        Track Shipment
+                      </button>
 
-                  {user.role === 'admin' ? (
-                    <button
-                      onClick={() => onNavigate('admin')}
-                      className="w-full text-left px-4 py-2 text-xs font-semibold text-[#581C4E] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
-                    >
-                      Open Admin Dashboard
-                    </button>
-                  ) : null}
+                      {isAdmin && (
+                        <button
+                          onClick={() => onNavigate('admin')}
+                          className="w-full text-left px-4 py-2 text-xs font-semibold text-[#581C4E] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
+                        >
+                          Open Admin Dashboard
+                        </button>
+                      )}
 
-                  <div className="border-t border-[#EFE5D5] mt-1 pt-1">
-                    <button
-                      onClick={toggleUserRole}
-                      className="w-full text-left px-4 py-2 text-xs text-[#581C4E] hover:bg-[#F2ECE1] transition-colors cursor-pointer flex items-center justify-between"
-                    >
-                      <span>Switch to {user.role === 'customer' ? 'Admin' : 'Customer'}</span>
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                      <div className="border-t border-[#EFE5D5] mt-1 pt-1">
+                        <button
+                          onClick={handleLogout}
+                          className="w-full text-left px-4 py-2 text-xs text-red-700 hover:bg-red-50 transition-colors cursor-pointer flex items-center justify-between"
+                        >
+                          <span>Sign Out</span>
+                          <LogOut className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="px-4 py-2.5 border-b border-[#EFE5D5]">
+                        <p className="text-sm font-semibold text-[#3B1637]">Welcome to SareeAura</p>
+                        <p className="text-[11px] text-[#7B6976] mt-0.5">
+                          Sign in to manage orders, addresses, and saved sarees.
+                        </p>
+                      </div>
+
+                      <div className="px-3 py-2 space-y-1.5">
+                        <button
+                          onClick={() => onOpenAuth('login')}
+                          className="w-full py-2 px-3 rounded-lg bg-[#581C4E] hover:bg-[#3B1637] text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Sign In
+                        </button>
+                        <button
+                          onClick={() => onOpenAuth('register')}
+                          className="w-full py-2 px-3 rounded-lg border border-[#581C4E] text-[#581C4E] hover:bg-[#581C4E]/5 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Create Account
+                        </button>
+                      </div>
+
+                      <div className="border-t border-[#EFE5D5] pt-1">
+                        <button
+                          onClick={() => onNavigate('track-order')}
+                          className="w-full text-left px-4 py-2 text-xs text-[#3B1637] hover:bg-[#F2ECE1] transition-colors cursor-pointer"
+                        >
+                          Track Shipment
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -470,25 +555,55 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigate, onSearc
             >
               My Account & Orders
             </button>
-            <button
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onNavigate('admin');
-              }}
-              className="text-left font-serif text-lg text-[#581C4E] font-semibold"
-            >
-              Admin Dashboard
-            </button>
+            {isAdmin && (
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onNavigate('admin');
+                }}
+                className="text-left font-serif text-lg text-[#581C4E] font-semibold"
+              >
+                Admin Dashboard
+              </button>
+            )}
           </div>
 
           <div className="pt-4 border-t border-[#E8DEC8] flex items-center justify-between text-xs text-[#845377]">
-            <span>Current Role: {user.role}</span>
-            <button
-              onClick={toggleUserRole}
-              className="text-[#581C4E] font-semibold underline"
-            >
-              Switch Role
-            </button>
+            {isAuthenticated ? (
+              <>
+                <span className="truncate max-w-[65%]">{displayName}</span>
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleLogout();
+                  }}
+                  className="text-red-700 font-semibold underline cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <div className="w-full flex items-center gap-3">
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAuth('login');
+                  }}
+                  className="flex-1 py-2 rounded-full bg-[#581C4E] text-white font-semibold cursor-pointer"
+                >
+                  Sign In
+                </button>
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAuth('register');
+                  }}
+                  className="flex-1 py-2 rounded-full border border-[#581C4E] text-[#581C4E] font-semibold cursor-pointer"
+                >
+                  Register
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

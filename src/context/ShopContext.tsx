@@ -1,6 +1,21 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { Product, Category, CartItem, Order, Coupon, Review, CustomerInquiry, OrderStage, Address } from '../types';
 import { INITIAL_PRODUCTS, INITIAL_CATEGORIES, INITIAL_DEMO_ORDERS, INITIAL_COUPONS, INITIAL_REVIEWS } from '../data/mockData';
+import {
+  subscribeToProducts,
+  subscribeToCategories,
+  createProductInFirestore,
+  updateProductInFirestore,
+  deleteProductFromFirestore,
+} from '../services/catalogService';
+import {
+  subscribeToUserProfile,
+  subscribeToUserAddresses,
+  saveUserProfile,
+  addUserAddress,
+  deleteUserAddress,
+} from '../services/userProfileService';
+import { useAuth } from './AuthContext';
 
 interface ToastMessage {
   id: string;
@@ -17,9 +32,24 @@ interface UserProfile {
   addresses: Address[];
 }
 
+interface CatalogWriteResult {
+  success: boolean;
+  message?: string;
+  product?: Product;
+}
+
+interface ProfileWriteResult {
+  success: boolean;
+  message?: string;
+}
+
 interface ShopContextType {
   products: Product[];
   categories: Category[];
+  catalogLoading: boolean;
+  catalogError: string | null;
+  profileLoading: boolean;
+  profileError: string | null;
   cart: CartItem[];
   wishlist: string[];
   orders: Order[];
@@ -62,22 +92,21 @@ interface ShopContextType {
   getOrderById: (orderIdOrNumber: string) => Order | undefined;
   
   // Admin & Catalog Actions
-  addProduct: (product: Omit<Product, 'id'>) => void;
-  updateProduct: (product: Product) => void;
-  deleteProduct: (productId: string) => void;
+  addProduct: (product: Omit<Product, 'id'>) => Promise<CatalogWriteResult>;
+  updateProduct: (product: Product) => Promise<CatalogWriteResult>;
+  deleteProduct: (productId: string) => Promise<CatalogWriteResult>;
   addReview: (review: Omit<Review, 'id' | 'date'>) => void;
   submitInquiry: (inquiry: Omit<CustomerInquiry, 'id' | 'date' | 'status'>) => void;
-  toggleUserRole: () => void;
-  updateUserProfile: (data: Partial<UserProfile>) => void;
-  addAddress: (addr: Omit<Address, 'id'>) => void;
-  deleteAddress: (id: string) => void;
+  updateUserProfile: (data: Partial<Pick<UserProfile, 'name' | 'phone'>>) => Promise<ProfileWriteResult>;
+  addAddress: (addr: Omit<Address, 'id'>) => Promise<ProfileWriteResult>;
+  deleteAddress: (id: string) => Promise<ProfileWriteResult>;
 }
 
 const ShopContext = createContext<ShopContextType | undefined>(undefined);
 
 export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Products
-  const [products, setProducts] = useState<Product[]>(() => {
+  // Products (initialized from localStorage/mock fallback until Firestore returns data)
+  const [localProducts, setLocalProducts] = useState<Product[]>(() => {
     try {
       const saved = localStorage.getItem('sareaura_products_v15');
       if (saved) {
@@ -91,6 +120,62 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return INITIAL_PRODUCTS;
   });
+  const [firestoreProducts, setFirestoreProducts] = useState<Product[] | null>(null);
+  const [firestoreCategories, setFirestoreCategories] = useState<Category[] | null>(null);
+  const [productsLoaded, setProductsLoaded] = useState<boolean>(false);
+  const [categoriesLoaded, setCategoriesLoaded] = useState<boolean>(false);
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
+  const catalogSubscriptionsActive = useRef<boolean>(false);
+
+  const products = firestoreProducts && firestoreProducts.length > 0 ? firestoreProducts : localProducts;
+  const categories = firestoreCategories && firestoreCategories.length > 0 ? firestoreCategories : INITIAL_CATEGORIES;
+  const catalogLoading = !productsLoaded || !categoriesLoaded;
+  const catalogError = productsError || categoriesError;
+
+  // Real-time Firestore listeners for products & categories (read-only; preserves local fallback).
+  useEffect(() => {
+    let active = true;
+    if (catalogSubscriptionsActive.current) {
+      return;
+    }
+    catalogSubscriptionsActive.current = true;
+
+    const unsubscribeProducts = subscribeToProducts(
+      (items) => {
+        if (!active) return;
+        setFirestoreProducts(items.length > 0 ? items : null);
+        setProductsError(null);
+        setProductsLoaded(true);
+      },
+      (err) => {
+        if (!active) return;
+        setProductsError(err.message);
+        setProductsLoaded(true);
+      }
+    );
+
+    const unsubscribeCategories = subscribeToCategories(
+      (items) => {
+        if (!active) return;
+        setFirestoreCategories(items.length > 0 ? items : null);
+        setCategoriesError(null);
+        setCategoriesLoaded(true);
+      },
+      (err) => {
+        if (!active) return;
+        setCategoriesError(err.message);
+        setCategoriesLoaded(true);
+      }
+    );
+
+    return () => {
+      active = false;
+      catalogSubscriptionsActive.current = false;
+      unsubscribeProducts();
+      unsubscribeCategories();
+    };
+  }, []);
 
   // Cart
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -126,37 +211,99 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return saved ? JSON.parse(saved) : [];
   });
 
-  // User Profile
-  const [user, setUser] = useState<UserProfile>(() => {
-    return {
-      name: 'Surya Nallagonda',
-      email: 'surya.nallagonda123@gmail.com',
-      phone: '+91 98765 43210',
-      role: 'customer',
-      addresses: [
-        {
-          id: 'addr-1',
-          fullName: 'Surya Nallagonda',
-          phone: '+91 98765 43210',
-          addressLine1: 'Villa 42, Palm Meadows Luxury Enclave',
-          addressLine2: 'Near Bio-Diversity Park',
-          landmark: 'Opposite Gachibowli Stadium',
-          city: 'Hyderabad',
-          state: 'Telangana',
-          pincode: '500081',
-          isDefault: true
-        }
-      ]
+  const { firebaseUser, userDisplayName, authLoading, isAdmin } = useAuth();
+
+  // UID-scoped private profile & saved addresses synced in real time via Firestore.
+  // Clears immediately on sign-out or account switch. Never auto-migrates localStorage.
+  const [profileName, setProfileName] = useState<string>('');
+  const [profilePhone, setProfilePhone] = useState<string>('');
+  const [addresses, setAddresses] = useState<Address[]>([]);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
+  const [addressesLoaded, setAddressesLoaded] = useState<boolean>(false);
+  const [profileDocError, setProfileDocError] = useState<string | null>(null);
+  const [addressesDocError, setAddressesDocError] = useState<string | null>(null);
+
+  const activeUid = firebaseUser?.uid ?? null;
+  const profileLoading = Boolean(activeUid) && (!profileLoaded || !addressesLoaded);
+  const profileError = activeUid ? (profileDocError || addressesDocError) : null;
+
+  useEffect(() => {
+    // Always clear previous user's private state immediately when auth changes.
+    setProfileName('');
+    setProfilePhone('');
+    setAddresses([]);
+    setProfileDocError(null);
+    setAddressesDocError(null);
+
+    if (authLoading || !activeUid) {
+      setProfileLoaded(!authLoading);
+      setAddressesLoaded(!authLoading);
+      return;
+    }
+
+    let active = true;
+    setProfileLoaded(false);
+    setAddressesLoaded(false);
+
+    const unsubscribeProfile = subscribeToUserProfile(
+      activeUid,
+      (profile) => {
+        if (!active) return;
+        setProfileName(profile?.name ?? '');
+        setProfilePhone(profile?.phone ?? '');
+        setProfileDocError(null);
+        setProfileLoaded(true);
+      },
+      (err) => {
+        if (!active) return;
+        setProfileDocError(err.message);
+        setProfileLoaded(true);
+      }
+    );
+
+    const unsubscribeAddresses = subscribeToUserAddresses(
+      activeUid,
+      (items) => {
+        if (!active) return;
+        setAddresses(items);
+        setAddressesDocError(null);
+        setAddressesLoaded(true);
+      },
+      (err) => {
+        if (!active) return;
+        setAddressesDocError(err.message);
+        setAddressesLoaded(true);
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubscribeProfile();
+      unsubscribeAddresses();
     };
-  });
+  }, [activeUid, authLoading]);
+
+  // Derived user profile strictly backed by Firebase Auth + owner-only Firestore doc.
+  // Never self-elevatable to admin.
+  const user: UserProfile = useMemo(() => ({
+    name: profileName || userDisplayName || firebaseUser?.displayName || '',
+    email: firebaseUser?.email || '',
+    phone: profilePhone,
+    role: isAdmin ? 'admin' : 'customer',
+    addresses
+  }), [firebaseUser, userDisplayName, isAdmin, profileName, profilePhone, addresses]);
 
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // LocalStorage sync
+  // LocalStorage sync (preserve local product backup independently from live Firestore snapshots)
   useEffect(() => {
-    localStorage.setItem('sareaura_products_v15', JSON.stringify(products));
-  }, [products]);
+    try {
+      localStorage.setItem('sareaura_products_v15', JSON.stringify(localProducts));
+    } catch {
+      // ignore storage errors
+    }
+  }, [localProducts]);
 
   useEffect(() => {
     localStorage.setItem('sareaura_cart', JSON.stringify(cart));
@@ -394,22 +541,57 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return orders.find(o => o.id.toLowerCase() === clean || o.orderNumber.toLowerCase() === clean);
   };
 
-  // Product Admin Actions
-  const addProduct = (prodData: Omit<Product, 'id'>) => {
-    const id = `prod-${Date.now()}`;
-    const newProd: Product = { ...prodData, id };
-    setProducts(prev => [newProd, ...prev]);
-    showToast('Product Created', `${newProd.name} is now live in store.`);
+  // Product Admin Actions (Firestore-backed; requires verified admin custom claim).
+  // Live updates flow back into `products` via the existing onSnapshot listener.
+  const addProduct = async (prodData: Omit<Product, 'id'>): Promise<CatalogWriteResult> => {
+    if (!isAdmin) {
+      const message = 'Permission denied. Only authenticated administrators can add products.';
+      showToast('Access Denied', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      const created = await createProductInFirestore(prodData);
+      showToast('Product Created', `${created.name} is now live in Firestore.`);
+      return { success: true, product: created };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not create product.';
+      showToast('Create Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
-  const updateProduct = (updated: Product) => {
-    setProducts(prev => prev.map(p => p.id === updated.id ? updated : p));
-    showToast('Product Updated', `${updated.name} updated successfully.`);
+  const updateProduct = async (updated: Product): Promise<CatalogWriteResult> => {
+    if (!isAdmin) {
+      const message = 'Permission denied. Only authenticated administrators can edit products.';
+      showToast('Access Denied', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      await updateProductInFirestore(updated);
+      showToast('Product Updated', `${updated.name} updated successfully.`);
+      return { success: true, product: updated };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not update product.';
+      showToast('Update Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
-  const deleteProduct = (id: string) => {
-    setProducts(prev => prev.filter(p => p.id !== id));
-    showToast('Product Deleted', 'Item removed from catalogue.', 'info');
+  const deleteProduct = async (id: string): Promise<CatalogWriteResult> => {
+    if (!isAdmin) {
+      const message = 'Permission denied. Only authenticated administrators can delete products.';
+      showToast('Access Denied', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      await deleteProductFromFirestore(id);
+      showToast('Product Deleted', 'Item removed from Firestore catalogue.', 'info');
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not delete product.';
+      showToast('Delete Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
   const addReview = (reviewData: Omit<Review, 'id' | 'date'>) => {
@@ -433,44 +615,71 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     showToast('Message Received', 'Our bridal stylist will respond within 24 hours.');
   };
 
-  const toggleUserRole = () => {
-    setUser(prev => ({
-      ...prev,
-      role: prev.role === 'customer' ? 'admin' : 'customer'
-    }));
-    showToast('Mode Switched', `Active role is now ${user.role === 'customer' ? 'Admin' : 'Customer'}`);
+  const updateUserProfile = async (
+    data: Partial<Pick<UserProfile, 'name' | 'phone'>>
+  ): Promise<ProfileWriteResult> => {
+    if (!firebaseUser) {
+      const message = 'Please sign in to update your profile.';
+      showToast('Sign In Required', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      await saveUserProfile(firebaseUser.uid, {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.phone !== undefined ? { phone: data.phone } : {}),
+      });
+      showToast('Profile Updated', 'Your contact details have been saved.');
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not update your profile.';
+      showToast('Update Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
-  const updateUserProfile = (data: Partial<UserProfile>) => {
-    setUser(prev => ({ ...prev, ...data }));
-    showToast('Profile Updated', 'Your contact details have been saved.');
+  const addAddress = async (addr: Omit<Address, 'id'>): Promise<ProfileWriteResult> => {
+    if (!firebaseUser) {
+      const message = 'Please sign in to save a delivery address.';
+      showToast('Sign In Required', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      await addUserAddress(firebaseUser.uid, addr);
+      showToast('Address Saved', 'New delivery address added.');
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save delivery address.';
+      showToast('Save Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
-  const addAddress = (addr: Omit<Address, 'id'>) => {
-    const newAddress: Address = {
-      ...addr,
-      id: `addr-${Date.now()}`
-    };
-    setUser(prev => ({
-      ...prev,
-      addresses: [...prev.addresses, newAddress]
-    }));
-    showToast('Address Saved', 'New delivery address added.');
-  };
-
-  const deleteAddress = (id: string) => {
-    setUser(prev => ({
-      ...prev,
-      addresses: prev.addresses.filter(a => a.id !== id)
-    }));
-    showToast('Address Removed', 'Delivery address removed.', 'info');
+  const deleteAddress = async (id: string): Promise<ProfileWriteResult> => {
+    if (!firebaseUser) {
+      const message = 'Please sign in to manage your saved addresses.';
+      showToast('Sign In Required', message, 'error');
+      return { success: false, message };
+    }
+    try {
+      await deleteUserAddress(firebaseUser.uid, id);
+      showToast('Address Removed', 'Delivery address removed.', 'info');
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not remove delivery address.';
+      showToast('Delete Failed', message, 'error');
+      return { success: false, message };
+    }
   };
 
   return (
     <ShopContext.Provider
       value={{
         products,
-        categories: INITIAL_CATEGORIES,
+        categories,
+        catalogLoading,
+        catalogError,
+        profileLoading,
+        profileError,
         cart,
         wishlist,
         orders,
@@ -506,7 +715,6 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteProduct,
         addReview,
         submitInquiry,
-        toggleUserRole,
         updateUserProfile,
         addAddress,
         deleteAddress

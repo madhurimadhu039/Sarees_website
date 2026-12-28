@@ -112,7 +112,7 @@ interface ShopPageProps {
 }
 
 export const ShopPage: React.FC<ShopPageProps> = ({ initialCategory, onSelectProduct }) => {
-  const { products, categories } = useShop();
+  const { products, categories, catalogLoading, catalogError } = useShop();
 
   // Filters state
   const [selectedCategory, setSelectedCategory] = useState<string>(initialCategory || 'all');
@@ -242,6 +242,14 @@ export const ShopPage: React.FC<ShopPageProps> = ({ initialCategory, onSelectPro
             <p className="text-xs sm:text-sm text-[#7B6976] mt-1">
               Showing {filteredProducts.length} authentic handloom & designer weaves
             </p>
+            {catalogLoading && (
+              <p className="text-[11px] text-[#845377] mt-1">Syncing live catalog...</p>
+            )}
+            {!catalogLoading && catalogError && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 inline-block px-2.5 py-1 rounded-full mt-2">
+                {catalogError}
+              </p>
+            )}
           </div>
 
           {/* Quick Search bar */}

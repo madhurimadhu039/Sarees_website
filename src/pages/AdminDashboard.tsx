@@ -1,20 +1,23 @@
 import React, { useState } from 'react';
 import {
   Package, ShoppingBag, TrendingUp, Users, Tag, Plus, Edit, Trash2,
-  CheckCircle, Clock, Truck, ShieldAlert, ArrowUpRight, Search, Eye
+  ShieldAlert, ArrowUpRight, Loader2, LogIn
 } from 'lucide-react';
 import { useShop } from '../context/ShopContext';
+import { useAuth } from '../context/AuthContext';
 import { Product, OrderStage } from '../types';
+import type { AuthModalMode } from '../components/AuthModal';
 
 interface AdminDashboardProps {
   onNavigate: (view: string, param?: string) => void;
   onTrackOrder: (orderId: string) => void;
+  onOpenAuth: (mode?: AuthModalMode) => void;
 }
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTrackOrder }) => {
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTrackOrder, onOpenAuth }) => {
   const {
-    user,
     products,
+    categories,
     orders,
     coupons,
     inquiries,
@@ -22,15 +25,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
     updateProduct,
     deleteProduct,
     updateOrderStatus,
-    toggleUserRole,
-    showToast
   } = useShop();
+
+  const { authLoading, isAuthenticated, isAdmin } = useAuth();
 
   const [activeAdminTab, setActiveAdminTab] = useState<'overview' | 'products' | 'orders' | 'coupons' | 'inquiries'>('overview');
 
   // Product Add / Edit Modal
   const [showProductModal, setShowProductModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [pendingDeleteProduct, setPendingDeleteProduct] = useState<Product | null>(null);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
 
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState('Banarasi Sarees');
@@ -55,6 +62,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
   // Open Add Product modal
   const handleOpenAddModal = () => {
     setEditingProduct(null);
+    setProductFormError(null);
     setFormName('');
     setFormCategory('Banarasi Sarees');
     setFormFabric('Pure Katan Silk');
@@ -69,6 +77,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
   // Open Edit Product modal
   const handleOpenEditModal = (p: Product) => {
     setEditingProduct(p);
+    setProductFormError(null);
     setFormName(p.name);
     setFormCategory(p.category);
     setFormFabric(p.fabric);
@@ -80,75 +89,165 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
     setShowProductModal(true);
   };
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const discountPercent = formOriginalPrice > formPrice
-      ? Math.round(((formOriginalPrice - formPrice) / formOriginalPrice) * 100)
-      : 0;
+    if (savingProduct) return;
+    setProductFormError(null);
 
-    if (editingProduct) {
-      updateProduct({
-        ...editingProduct,
-        name: formName,
-        category: formCategory,
-        fabric: formFabric,
-        color: formColor,
-        price: formPrice,
-        originalPrice: formOriginalPrice,
-        discountPercent,
-        stockCount: formStock,
-        description: formDescription
-      });
-    } else {
-      addProduct({
-        name: formName,
-        slug: formName.toLowerCase().replace(/\s+/g, '-'),
-        category: formCategory,
-        fabric: formFabric,
-        color: formColor,
-        occasion: 'Festive Collections',
-        zariType: 'Gold & Silver Metallic Zari',
-        price: formPrice,
-        originalPrice: formOriginalPrice,
-        discountPercent,
-        description: formDescription,
-        details: {
-          weave: 'Handloom Artisanal Weave',
-          length: '5.5 metres + 0.8 metre blouse piece',
-          blousePiece: 'Running unstitched silk piece included',
-          weight: '750 grams',
-          origin: 'Varanasi / Kanchipuram',
-          certification: 'Silk Mark Certified Pure Silk'
-        },
-        careInstructions: ['Dry Clean Only', 'Store wrapped in muslin cloth'],
-        images: ['/src/assets/images/product_banarasi_purple_1791712866730.jpg'],
-        rating: 5.0,
-        reviewCount: 1,
-        inStock: formStock > 0,
-        stockCount: formStock,
-        isNewArrival: true
-      });
+    const trimmedName = formName.trim();
+    const trimmedCategory = formCategory.trim();
+    const normalizedPrice = Number(formPrice);
+    const normalizedOriginalPrice = Number(formOriginalPrice);
+    const normalizedStock = Math.trunc(Number(formStock));
+
+    if (!trimmedName || trimmedName.length > 200) {
+      setProductFormError('Product title is required (maximum 200 characters).');
+      return;
+    }
+    if (!trimmedCategory || trimmedCategory.length > 100) {
+      setProductFormError('Please select a valid category.');
+      return;
+    }
+    if (!Number.isFinite(normalizedPrice) || normalizedPrice < 0) {
+      setProductFormError('Selling price must be a valid non-negative number.');
+      return;
+    }
+    if (!Number.isFinite(normalizedOriginalPrice) || normalizedOriginalPrice < 0) {
+      setProductFormError('MRP price must be a valid non-negative number.');
+      return;
+    }
+    if (!Number.isInteger(normalizedStock) || normalizedStock < 0) {
+      setProductFormError('Stock units must be a non-negative whole number.');
+      return;
     }
 
-    setShowProductModal(false);
+    const discountPercent = normalizedOriginalPrice > normalizedPrice && normalizedOriginalPrice > 0
+      ? Math.round(((normalizedOriginalPrice - normalizedPrice) / normalizedOriginalPrice) * 100)
+      : 0;
+
+    setSavingProduct(true);
+    try {
+      const result = editingProduct
+        ? await updateProduct({
+            ...editingProduct,
+            name: trimmedName,
+            category: trimmedCategory,
+            fabric: formFabric.trim(),
+            color: formColor.trim(),
+            price: normalizedPrice,
+            originalPrice: normalizedOriginalPrice,
+            discountPercent,
+            stockCount: normalizedStock,
+            inStock: normalizedStock > 0,
+            description: formDescription.trim()
+          })
+        : await addProduct({
+            name: trimmedName,
+            slug: trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `saree-${Date.now()}`,
+            category: trimmedCategory,
+            fabric: formFabric.trim(),
+            color: formColor.trim(),
+            occasion: 'Festive Collections',
+            zariType: 'Gold & Silver Metallic Zari',
+            price: normalizedPrice,
+            originalPrice: normalizedOriginalPrice,
+            discountPercent,
+            description: formDescription.trim(),
+            details: {
+              weave: 'Handloom Artisanal Weave',
+              length: '5.5 metres + 0.8 metre blouse piece',
+              blousePiece: 'Running unstitched silk piece included',
+              weight: '750 grams',
+              origin: 'Varanasi / Kanchipuram',
+              certification: 'Silk Mark Certified Pure Silk'
+            },
+            careInstructions: ['Dry Clean Only', 'Store wrapped in muslin cloth'],
+            images: ['/src/assets/images/product_banarasi_purple_1791712866730.jpg'],
+            rating: 5.0,
+            reviewCount: 1,
+            inStock: normalizedStock > 0,
+            stockCount: normalizedStock,
+            isNewArrival: true
+          });
+
+      if (result.success) {
+        setShowProductModal(false);
+        setProductFormError(null);
+      } else {
+        setProductFormError(result.message || 'Could not save product.');
+      }
+    } finally {
+      setSavingProduct(false);
+    }
   };
 
-  // If user role is customer, show a neat access screen with 1-click elevation
-  if (user.role !== 'admin') {
+  const handleConfirmDeleteProduct = async () => {
+    if (!pendingDeleteProduct || deletingProductId) return;
+    const target = pendingDeleteProduct;
+    setDeletingProductId(target.id);
+    try {
+      const result = await deleteProduct(target.id);
+      if (result.success) {
+        setPendingDeleteProduct(null);
+      }
+    } finally {
+      setDeletingProductId(null);
+    }
+  };
+
+  const categoryOptions = Array.from(
+    new Set([
+      ...categories.map((c) => c.name),
+      ...(formCategory ? [formCategory] : []),
+    ])
+  );
+
+  if (authLoading) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
+        <Loader2 className="w-8 h-8 animate-spin text-[#581C4E] mx-auto" />
+        <p className="text-xs text-[#845377]">Verifying admin session...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
           <ShieldAlert className="w-8 h-8" />
         </div>
-        <h2 className="font-serif text-2xl text-[#3B1637] font-semibold">Admin Authorization Required</h2>
-        <p className="text-xs text-[#845377]">
-          You are currently viewing SareeAura in Customer role mode. To evaluate store management, inventory, and order fulfillment capabilities, elevate your session.
+        <h2 className="font-serif text-2xl text-[#3B1637] font-semibold">Admin Sign-In Required</h2>
+        <p className="text-xs text-[#845377] leading-relaxed">
+          Please sign in with an authorized administrator account to access the SareeAura store management dashboard.
         </p>
         <button
-          onClick={toggleUserRole}
+          onClick={() => onOpenAuth('login')}
+          className="px-6 py-2.5 rounded-full bg-[#581C4E] hover:bg-[#3B1637] text-white text-xs font-semibold shadow-md transition-all cursor-pointer inline-flex items-center gap-2"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>Sign In</span>
+        </button>
+      </div>
+    );
+  }
+
+  // Admin access is strictly derived from server-verified Firebase custom claims.
+  if (!isAdmin) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+        <div className="w-16 h-16 rounded-full bg-red-100 text-red-700 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h2 className="font-serif text-2xl text-[#3B1637] font-semibold">Access Restricted</h2>
+        <p className="text-xs text-[#845377] leading-relaxed">
+          Your signed-in account does not have administrator privileges. Admin access must be granted securely on the backend via Firebase custom claims and cannot be enabled from the storefront.
+        </p>
+        <button
+          onClick={() => onNavigate('home')}
           className="px-6 py-2.5 rounded-full bg-[#581C4E] hover:bg-[#3B1637] text-white text-xs font-semibold shadow-md transition-all cursor-pointer"
         >
-          Elevate to Admin Mode
+          Return to Storefront
         </button>
       </div>
     );
@@ -172,10 +271,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
 
         <div className="flex items-center gap-3">
           <button
-            onClick={toggleUserRole}
+            onClick={() => onNavigate('home')}
             className="px-4 py-2 rounded-lg bg-[#581C4E] hover:bg-[#722465] text-xs font-medium border border-white/20 transition-colors cursor-pointer"
           >
-            Switch to Customer View
+            Back to Storefront
           </button>
         </div>
       </div>
@@ -387,17 +486,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={() => handleOpenEditModal(p)}
-                          className="p-1.5 text-[#581C4E] hover:bg-[#FAF7F2] rounded-md transition-colors"
+                          disabled={deletingProductId === p.id}
+                          className="p-1.5 text-[#581C4E] hover:bg-[#FAF7F2] rounded-md transition-colors disabled:opacity-50 cursor-pointer"
                           title="Edit"
                         >
                           <Edit className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => deleteProduct(p.id)}
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                          onClick={() => setPendingDeleteProduct(p)}
+                          disabled={deletingProductId === p.id}
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
                           title="Delete"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          {deletingProductId === p.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
                         </button>
                       </div>
                     </td>
@@ -560,12 +665,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
               {editingProduct ? 'Edit Saree Specifications' : 'Add New Handcrafted Saree'}
             </h3>
 
+            {productFormError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">
+                {productFormError}
+              </div>
+            )}
+
             <form onSubmit={handleSaveProduct} className="space-y-3 text-xs">
               <div>
                 <label className="block text-[#3B1637] font-medium mb-1">Product Title *</label>
                 <input
                   type="text"
                   required
+                  maxLength={200}
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="e.g. Royal Purple Banarasi Silk Saree"
@@ -581,14 +693,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
                     onChange={(e) => setFormCategory(e.target.value)}
                     className="w-full p-2.5 border border-[#E8DEC8] rounded-md"
                   >
-                    <option value="Silk Sarees">Silk Sarees</option>
-                    <option value="Banarasi Sarees">Banarasi Sarees</option>
-                    <option value="Kanjivaram Sarees">Kanjivaram Sarees</option>
-                    <option value="Cotton Sarees">Cotton Sarees</option>
-                    <option value="Georgette Sarees">Georgette Sarees</option>
-                    <option value="Handloom Sarees">Handloom Sarees</option>
-                    <option value="Bridal & Wedding">Bridal & Wedding</option>
-                    <option value="Party Wear Sarees">Party Wear Sarees</option>
+                    {categoryOptions.map((catName) => (
+                      <option key={catName} value={catName}>
+                        {catName}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -610,6 +719,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
                   <input
                     type="number"
                     required
+                    min={0}
+                    step="any"
                     value={formPrice}
                     onChange={(e) => setFormPrice(Number(e.target.value))}
                     className="w-full p-2.5 border border-[#E8DEC8] rounded-md"
@@ -621,6 +732,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
                   <input
                     type="number"
                     required
+                    min={0}
+                    step="any"
                     value={formOriginalPrice}
                     onChange={(e) => setFormOriginalPrice(Number(e.target.value))}
                     className="w-full p-2.5 border border-[#E8DEC8] rounded-md"
@@ -632,6 +745,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
                   <input
                     type="number"
                     required
+                    min={0}
+                    step={1}
                     value={formStock}
                     onChange={(e) => setFormStock(Number(e.target.value))}
                     className="w-full p-2.5 border border-[#E8DEC8] rounded-md"
@@ -652,19 +767,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate, onTr
               <div className="flex justify-end gap-2 pt-3">
                 <button
                   type="button"
-                  onClick={() => setShowProductModal(false)}
-                  className="px-4 py-2 border border-[#E8DEC8] rounded-md text-[#845377]"
+                  disabled={savingProduct}
+                  onClick={() => {
+                    setShowProductModal(false);
+                    setProductFormError(null);
+                  }}
+                  className="px-4 py-2 border border-[#E8DEC8] rounded-md text-[#845377] disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#581C4E] hover:bg-[#3B1637] text-white rounded-md font-semibold"
+                  disabled={savingProduct}
+                  className="px-5 py-2 bg-[#581C4E] hover:bg-[#3B1637] disabled:opacity-60 text-white rounded-md font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
-                  Save Product
+                  {savingProduct && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{savingProduct ? 'Saving...' : 'Save Product'}</span>
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE PRODUCT CONFIRMATION MODAL */}
+      {pendingDeleteProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <h3 className="font-serif text-xl font-semibold text-[#3B1637]">
+              Confirm Product Deletion
+            </h3>
+            <p className="text-xs text-[#5B4856] leading-relaxed">
+              Are you sure you want to permanently delete{' '}
+              <strong className="text-[#3B1637]">{pendingDeleteProduct.name}</strong>{' '}
+              (<span className="font-mono">{pendingDeleteProduct.id}</span>) from Firestore?
+              This action cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2 pt-2 text-xs">
+              <button
+                type="button"
+                disabled={Boolean(deletingProductId)}
+                onClick={() => setPendingDeleteProduct(null)}
+                className="px-4 py-2 border border-[#E8DEC8] rounded-md text-[#845377] disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingProductId)}
+                onClick={handleConfirmDeleteProduct}
+                className="px-5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded-md font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                {deletingProductId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{deletingProductId ? 'Deleting...' : 'Delete Product'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

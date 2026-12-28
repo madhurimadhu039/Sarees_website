@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { AuthProvider } from './context/AuthContext';
 import { ShopProvider, useShop } from './context/ShopContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { SearchModal } from './components/SearchModal';
+import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { ToastContainer } from './components/ToastContainer';
 import { HomePage } from './pages/HomePage';
 import { ShopPage } from './pages/ShopPage';
@@ -32,8 +34,15 @@ function MainApp() {
   const [categoryFilter, setCategoryFilter] = useState<string | undefined>(undefined);
   const [latestOrder, setLatestOrder] = useState<Order | null>(null);
   const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
   const [policyTab, setPolicyTab] = useState<string>('shipping');
   const [trackOrderId, setTrackOrderId] = useState<string | undefined>(undefined);
+
+  const openAuthModal = (mode: AuthModalMode = 'login') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  };
 
   // Smooth scroll to top on page navigation
   const navigateTo = (view: string, param?: string) => {
@@ -84,6 +93,7 @@ function MainApp() {
         currentView={currentView}
         onNavigate={navigateTo}
         onSearchOpen={() => setSearchModalOpen(true)}
+        onOpenAuth={openAuthModal}
       />
 
       {/* Main Content Area */}
@@ -137,6 +147,7 @@ function MainApp() {
           <CustomerAccountPage
             onNavigate={navigateTo}
             onTrackOrder={handleTrackOrder}
+            onOpenAuth={openAuthModal}
           />
         )}
 
@@ -144,6 +155,7 @@ function MainApp() {
           <CustomerAccountPage
             onNavigate={navigateTo}
             onTrackOrder={handleTrackOrder}
+            onOpenAuth={openAuthModal}
           />
         )}
 
@@ -167,6 +179,7 @@ function MainApp() {
           <AdminDashboard
             onNavigate={navigateTo}
             onTrackOrder={handleTrackOrder}
+            onOpenAuth={openAuthModal}
           />
         )}
       </main>
@@ -200,6 +213,13 @@ function MainApp() {
         }}
       />
 
+      {/* Authentication Modal */}
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+      />
+
       {/* Toast Notification Container */}
       <ToastContainer />
     </div>
@@ -208,8 +228,10 @@ function MainApp() {
 
 export default function App() {
   return (
-    <ShopProvider>
-      <MainApp />
-    </ShopProvider>
+    <AuthProvider>
+      <ShopProvider>
+        <MainApp />
+      </ShopProvider>
+    </AuthProvider>
   );
 }

@@ -1,0 +1,139 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: Only authenticated users with the server-issued custom claim `admin: true`.
+    // In Firestore Rules (CEL), `== true` matches only boolean true (not "true" or 1).
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.admin == true;
+    }
+
+    function isOwner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid;
+    }
+
+    function isNonEmptyString(value, maxLen) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly(['name', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && isOptionalString(data, 'name', 150)
+        && isOptionalString(data, 'phone', 25)
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40)
+        && (!('email' in data)
+            || (data.email is string && data.email == request.auth.token.email));
+    }
+
+    function isValidAddress(data, addressId) {
+      return data.keys().hasOnly([
+          'id', 'fullName', 'phone', 'addressLine1', 'addressLine2',
+          'landmark', 'city', 'state', 'pincode', 'isDefault', 'createdAt', 'updatedAt'
+        ])
+        && data.id == addressId
+        && isNonEmptyString(data.fullName, 150)
+        && isNonEmptyString(data.phone, 25)
+        && isNonEmptyString(data.addressLine1, 250)
+        && isOptionalString(data, 'addressLine2', 250)
+        && isOptionalString(data, 'landmark', 150)
+        && isNonEmptyString(data.city, 100)
+        && isOptionalString(data, 'state', 100)
+        && isNonEmptyString(data.pincode, 12)
+        && data.isDefault is bool
+        && isOptionalString(data, 'createdAt', 40)
+        && isOptionalString(data, 'updatedAt', 40);
+    }
+
+    function isValidProduct(data) {
+      return isNonEmptyString(data.name, 200)
+        && isNonEmptyString(data.slug, 200)
+        && isNonEmptyString(data.category, 100)
+        && data.price is number && data.price >= 0
+        && data.originalPrice is number && data.originalPrice >= 0
+        && data.stockCount is int && data.stockCount >= 0
+        && data.inStock is bool
+        && data.images is list && data.images.size() <= 20;
+    }
+
+    function isValidCategory(data) {
+      return isNonEmptyString(data.name, 100)
+        && isNonEmptyString(data.slug, 100)
+        && isNonEmptyString(data.subtitle, 150)
+        && isNonEmptyString(data.image, 500)
+        && isNonEmptyString(data.description, 1000);
+    }
+
+    function isValidStore(data) {
+      return isNonEmptyString(data.name, 150)
+        && isNonEmptyString(data.city, 100)
+        && isNonEmptyString(data.address, 400)
+        && isNonEmptyString(data.pincode, 20)
+        && isNonEmptyString(data.phone, 40)
+        && isNonEmptyString(data.email, 200)
+        && isNonEmptyString(data.timings, 150)
+        && isNonEmptyString(data.mapQuery, 300)
+        && isNonEmptyString(data.image, 500);
+    }
+
+    // Public catalog: products (top-level collection only; subcollections remain denied)
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Public catalog: categories (top-level collection only)
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Public catalog: store branches (top-level collection only)
+    match /stores/{storeId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidStore(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Private customer profile — owner ONLY (strictly blocks role/admin field injection)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(uid)
+        && isValidUserProfile(request.resource.data)
+        && (!('createdAt' in resource.data)
+            || request.resource.data.createdAt == resource.data.createdAt);
+      allow delete: if false;
+
+      // Saved delivery addresses — owner ONLY
+      match /addresses/{addressId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidAddress(request.resource.data, addressId);
+        allow update: if isOwner(uid)
+          && isValidAddress(request.resource.data, addressId)
+          && request.resource.data.id == resource.data.id
+          && (!('createdAt' in resource.data)
+              || request.resource.data.createdAt == resource.data.createdAt);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Default deny: blocks orders, inquiries, coupons, reviews,
+    // subcollections, and all other paths for every caller.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

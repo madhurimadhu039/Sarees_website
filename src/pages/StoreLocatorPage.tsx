@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
-import { MapPin, Phone, Mail, Clock, Calendar, ExternalLink, Check, Sparkles } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { MapPin, Phone, Mail, Clock, Calendar, ExternalLink, Check, Loader2, AlertCircle } from 'lucide-react';
 import { STORE_BRANCHES } from '../data/mockData';
+import { subscribeToStores } from '../services/catalogService';
 import { StoreBranch } from '../types';
 
 export const StoreLocatorPage: React.FC = () => {
+  const [stores, setStores] = useState<StoreBranch[]>(STORE_BRANCHES);
+  const [storesLoading, setStoresLoading] = useState<boolean>(true);
+  const [storesError, setStoresError] = useState<string | null>(null);
   const [selectedCity, setSelectedCity] = useState<string>('all');
   const [appointmentStore, setAppointmentStore] = useState<StoreBranch | null>(null);
   const [appointmentName, setAppointmentName] = useState('');
@@ -12,11 +16,35 @@ export const StoreLocatorPage: React.FC = () => {
   const [appointmentType, setAppointmentType] = useState('Bridal Trousseau Styling');
   const [bookingConfirmed, setBookingConfirmed] = useState(false);
 
-  const cities = ['all', ...Array.from(new Set(STORE_BRANCHES.map(s => s.city)))];
+  // Lazy real-time Firestore subscription with cleanup and static fallback.
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeToStores(
+      (items) => {
+        if (!active) return;
+        setStores(items.length > 0 ? items : STORE_BRANCHES);
+        setStoresError(null);
+        setStoresLoading(false);
+      },
+      (err) => {
+        if (!active) return;
+        setStores(STORE_BRANCHES);
+        setStoresError(err.message);
+        setStoresLoading(false);
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const cities = ['all', ...Array.from(new Set(stores.map(s => s.city)))];
 
   const filteredStores = selectedCity === 'all'
-    ? STORE_BRANCHES
-    : STORE_BRANCHES.filter(s => s.city === selectedCity);
+    ? stores
+    : stores.filter(s => s.city === selectedCity);
 
   const handleBookAppointment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,10 +82,24 @@ export const StoreLocatorPage: React.FC = () => {
                   : 'bg-white border border-[#E8DEC8] text-[#3B1637] hover:border-[#581C4E]'
               }`}
             >
-              {c === 'all' ? 'All Flagships (5)' : c}
+              {c === 'all' ? `All Flagships (${stores.length})` : c}
             </button>
           ))}
         </div>
+
+        {storesLoading && (
+          <div className="pt-2 inline-flex items-center gap-1.5 text-xs text-[#845377]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Syncing live boutique directory...</span>
+          </div>
+        )}
+
+        {!storesLoading && storesError && (
+          <div className="pt-2 inline-flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-full">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{storesError}</span>
+          </div>
+        )}
       </div>
 
       {/* Boutiques Grid */}
